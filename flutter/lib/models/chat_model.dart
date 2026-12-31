@@ -21,6 +21,7 @@ import '../common.dart';
 import '../common/widgets/overlay.dart';
 import '../main.dart';
 import 'model.dart';
+import 'server_model.dart';
 
 class MessageKey {
   final String peerId;
@@ -372,6 +373,58 @@ class ChatModel with ChangeNotifier {
     mobileClearClientUnread(key.connId);
   }
 
+  bool _cmChatOpen = false;
+
+  /// Closes by itself when the peer being talked to leaves.
+  bool get cmChatOpen =>
+      _cmChatOpen && cmChatClients.any((c) => c.id == _currentKey.connId);
+
+  /// Connected peers that have written something, one entry per conversation.
+  List<Client> get cmChatClients => (parent.target?.serverModel.clients ?? [])
+      .where((c) =>
+          c.authorized &&
+          !c.disconnected &&
+          (c.type_() == ClientType.remote || c.type_() == ClientType.camera) &&
+          _messages.containsKey(MessageKey(c.peerId, c.id)))
+      .toList();
+
+  Future<void> openCmChat(Client client) async {
+    client.unreadChatMessageCount.value = 0;
+    _cmChatOpen = true;
+    changeCurrentKey(MessageKey(client.peerId, client.id));
+    await showCmWindow();
+  }
+
+  Future<void> minimizeCmChat() async {
+    _cmChatOpen = false;
+    notifyListeners();
+    await showCmWindow();
+  }
+
+  Future<void> _receiveInCm(int id, String text) async {
+    final client = parent.target?.serverModel.clients
+        .firstWhereOrNull((c) => c.id == id);
+    if (client == null) {
+      debugPrint("Failed to receive msg, client is null");
+      return;
+    }
+    final key = MessageKey(client.peerId, id);
+    insertMessage(
+        key,
+        ChatMessage(
+            text: text,
+            user: ChatUser(id: client.peerId, firstName: client.name),
+            createdAt: DateTime.now()));
+    if (cmChatOpen && _currentKey != key) {
+      // Switching here could send a half-written reply to the wrong peer.
+      client.unreadChatMessageCount.value += 1;
+      notifyListeners();
+    } else {
+      await openCmChat(client);
+    }
+    if (await windowManager.isMinimized()) await windowManager.restore();
+  }
+
   receive(int id, String text) async {
     final session = parent.target;
     if (session == null) {
@@ -380,7 +433,8 @@ class ChatModel with ChangeNotifier {
     }
     if (text.isEmpty) return;
     if (desktopType == DesktopType.cm) {
-      await showCmWindow();
+      await _receiveInCm(id, text);
+      return;
     }
     String? peerId;
     if (id == clientModeID) {

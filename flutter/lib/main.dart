@@ -302,11 +302,33 @@ void runConnectionManagerScreen() async {
 }
 
 bool _isCmReadyToShow = false;
+Size? _cmPlacedSize;
+
+Size _cmWindowSize() {
+  if (!gFFI.serverModel.cmIndicatorOnly) {
+    return kConnectionManagerWindowSizeClosedChat;
+  }
+  return gFFI.chatModel.cmChatOpen
+      ? kConnectionManagerIndicatorChatSize
+      : kConnectionManagerIndicatorSize;
+}
+
+Future<void> _placeCmWindow() async {
+  final size = _cmWindowSize();
+  _cmPlacedSize = size;
+  // Always on top for the whole session, so keep it away from the corner where
+  // maximized windows have their own buttons.
+  await windowManager.setSizeAlignment(
+      size,
+      gFFI.serverModel.cmIndicatorOnly
+          ? Alignment.topCenter
+          : Alignment.topRight);
+}
 
 showCmWindow({bool isStartup = false}) async {
   if (isStartup) {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
+        size: _cmWindowSize(), alwaysOnTop: true);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
     await Future.wait([
@@ -315,16 +337,19 @@ showCmWindow({bool isStartup = false}) async {
       windowManager.setOpacity(1)
     ]);
     // ensure initial window size to be changed
-    await windowManager.setSizeAlignment(
-        kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+    await _placeCmWindow();
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
     if (await windowManager.getOpacity() != 1) {
       await windowManager.setOpacity(1);
       await windowManager.focus();
       await windowManager.minimize(); //needed
-      await windowManager.setSizeAlignment(
-          kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+      await windowManager.restore();
+      await _placeCmWindow();
+      windowOnTop(null);
+    } else if (_cmPlacedSize != _cmWindowSize()) {
+      await windowManager.restore();
+      await _placeCmWindow();
       windowOnTop(null);
     }
   }

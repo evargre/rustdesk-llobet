@@ -128,6 +128,13 @@ class ServerModel with ChangeNotifier {
 
   List<Client> get clients => _clients;
 
+  bool get hasActiveClient =>
+      _clients.any((c) => c.authorized && !c.disconnected);
+
+  /// The desktop connection manager only needs its full window while a peer is
+  /// waiting to be accepted.
+  bool get cmIndicatorOnly => _clients.every((c) => c.authorized);
+
   final controller = ScrollController();
 
   WeakReference<FFI> parent;
@@ -591,7 +598,7 @@ class ServerModel with ChangeNotifier {
     // Only do the hidden task when on Desktop.
     if (client.authorized && isDesktop) {
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
+        if (!hideCm && !cmIndicatorOnly) windowManager.minimize();
         cmHiddenTimer = null;
       });
     }
@@ -706,7 +713,12 @@ class ServerModel with ChangeNotifier {
   void onClientRemove(Map<String, dynamic> evt) {
     try {
       final id = int.parse(evt['id'] as String);
-      final close = (evt['close'] as String) == 'true';
+      var close = (evt['close'] as String) == 'true';
+      if (!close && desktopType == DesktopType.cm) {
+        // The indicator has no button to dismiss an ended session.
+        bind.cmRemoveDisconnectedConnection(connId: id);
+        close = true;
+      }
       if (_clients.any((c) => c.id == id)) {
         final index = _clients.indexWhere((client) => client.id == id);
         if (index >= 0) {
@@ -762,7 +774,10 @@ class ServerModel with ChangeNotifier {
         _clients[index].inVoiceCall = client.inVoiceCall;
         _clients[index].incomingVoiceCall = client.incomingVoiceCall;
         if (client.incomingVoiceCall) {
-          if (isAndroid) {
+          if (desktopType == DesktopType.cm) {
+            // The indicator cannot answer, so do not leave the caller waiting.
+            handleVoiceCall(client, false);
+          } else if (isAndroid) {
             showVoiceCallDialog(client);
           } else {
             // Has incoming phone call, let's set the window on top.

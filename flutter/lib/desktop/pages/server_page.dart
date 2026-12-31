@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -52,17 +53,36 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   void initState() {
     windowManager.addListener(this);
+    gFFI.serverModel.addListener(_onServerModelChanged);
+    _onServerModelChanged();
     super.initState();
+  }
+
+  bool _preventClose = false;
+
+  void _onServerModelChanged() {
+    final serverModel = gFFI.serverModel;
+    if (_preventClose != serverModel.hasActiveClient) {
+      _preventClose = serverModel.hasActiveClient;
+      windowManager.setPreventClose(_preventClose);
+    }
+    if (!serverModel.hideCm && serverModel.clients.isNotEmpty) {
+      showCmWindow();
+    }
   }
 
   @override
   void dispose() {
+    gFFI.serverModel.removeListener(_onServerModelChanged);
     windowManager.removeListener(this);
     super.dispose();
   }
 
   @override
   void onWindowClose() {
+    // Closing this window ends every session, which is not up to the local user
+    // (Alt+F4, taskbar, window manager).
+    if (gFFI.serverModel.hasActiveClient) return;
     // Other platforms keep the old behaviour exactly: the ambiguity this guards against is a
     // Linux session logout, which closes every window in the session.
     final byOperator = _cmClosedByOperator || !isLinux;
@@ -133,13 +153,6 @@ class ConnectionManagerState extends State<ConnectionManager>
         final client =
             gFFI.serverModel.clients.firstWhereOrNull((e) => e.id == client_id);
         if (client != null) {
-          gFFI.chatModel.changeCurrentKey(MessageKey(client.peerId, client.id));
-          if (client.unreadChatMessageCount.value > 0) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              client.unreadChatMessageCount.value = 0;
-              gFFI.chatModel.showChatPage(MessageKey(client.peerId, client.id));
-            });
-          }
           windowManager.setTitle(getWindowNameWithId(client.peerId));
           gFFI.cmFileModel.updateCurrentClientId(client.id);
         }
@@ -183,6 +196,10 @@ class ConnectionManagerState extends State<ConnectionManager>
       }
     }
 
+    if (serverModel.cmIndicatorOnly) {
+      return _CmIndicator(chatBlock: _sidePageBlock);
+    }
+
     return serverModel.clients.isEmpty
         ? Column(
             children: [
@@ -201,7 +218,7 @@ class ConnectionManagerState extends State<ConnectionManager>
               showTitle: false,
               showMaximize: false,
               showMinimize: true,
-              showClose: true,
+              showClose: !serverModel.hasActiveClient,
               onWindowCloseButton: handleWindowCloseButton,
               controller: serverModel.tabController,
               selectedBorderColor: MyTheme.accent,
@@ -360,9 +377,136 @@ class ConnectionManagerState extends State<ConnectionManager>
   }
 }
 
+/// All the local user gets to see of an authorized session: who is connected,
+/// and the chat once a peer has written. The chat can only be minimized.
+class _CmIndicator extends StatelessWidget {
+  /// Blocks the chat while the mouse is driven remotely. Without it there is
+  /// no chat, only the bar.
+  final RxBool? chatBlock;
+
+  const _CmIndicator({Key? key, this.chatBlock}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final chatModel = Provider.of<ChatModel>(context);
+    final names = Provider.of<ServerModel>(context)
+        .clients
+        .where((c) => c.authorized)
+        .map((c) => c.name.isEmpty ? c.peerId : c.name)
+        .toSet()
+        .join(', ');
+    final block = chatBlock;
+    final chatClients = block == null ? <Client>[] : chatModel.cmChatClients;
+    final bar = Container(
+      height: kConnectionManagerIndicatorSize.height,
+      color: MyTheme.accent,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Row(children: [
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) => windowManager.startDragging(),
+            child: Center(
+              child: Text(
+                names.isEmpty
+                    ? translate('Waiting')
+                    : '${translate('Connected')}: $names',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+            ),
+          ),
+        ),
+        if (chatClients.isNotEmpty) _buildChatToggle(chatModel, chatClients),
+      ]),
+    );
+    if (block == null || !chatModel.cmChatOpen) {
+      return Align(alignment: Alignment.topCenter, child: bar);
+    }
+    return LayoutBuilder(builder: (context, constraints) {
+      // The window grows after the chat is marked as open.
+      if (constraints.maxHeight < kConnectionManagerIndicatorSize.height * 4) {
+        return Align(alignment: Alignment.topCenter, child: bar);
+      }
+      final chat = ChatPage(type: ChatPageType.desktopCM);
+      return Column(children: [
+        bar,
+        if (chatClients.length > 1)
+          _buildConversations(context, chatModel, chatClients),
+        Expanded(
+          child: allowRemoteCMModification()
+              ? chat
+              : buildRemoteBlock(child: chat, block: block, mask: true),
+        ),
+      ]);
+    });
+  }
+
+  Widget _buildChatToggle(ChatModel chatModel, List<Client> chatClients) {
+    final open = chatModel.cmChatOpen;
+    return Tooltip(
+      message: translate(open ? 'Minimize' : 'Chat'),
+      child: InkWell(
+        onTap: () {
+          if (open) {
+            chatModel.minimizeCmChat();
+            return;
+          }
+          chatModel.openCmChat(chatClients.firstWhereOrNull(
+                  (c) => c.unreadChatMessageCount.value > 0) ??
+              chatClients.firstWhereOrNull(
+                  (c) => c.peerId == chatModel.currentKey.peerId) ??
+              chatClients.last);
+          chatModel.requestChatInputFocus();
+        },
+        child: Icon(open ? Icons.remove : Icons.chat_bubble_outline,
+                color: Colors.white, size: 18)
+            .paddingAll(4),
+      ),
+    );
+  }
+
+  Widget _buildConversations(
+      BuildContext context, ChatModel chatModel, List<Client> chatClients) {
+    return SizedBox(
+      height: 30,
+      child: Row(
+        children: chatClients.map((c) {
+          final selected = c.id == chatModel.currentKey.connId;
+          return Expanded(
+            child: InkWell(
+              onTap: () => chatModel.openCmChat(c),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: Text(
+                      c.name.isEmpty ? c.peerId : c.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: selected ? MyTheme.accent : null),
+                    ),
+                  ),
+                  unreadMessageCountBuilder(c.unreadChatMessageCount)
+                      .marginOnly(left: 4),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
 Widget buildConnectionCard(Client client) {
   return Consumer<ServerModel>(
-    builder: (context, value, child) => Column(
+    builder: (context, value, child) => client.authorized
+        ? const _CmIndicator()
+        : Column(
       mainAxisAlignment: MainAxisAlignment.start,
       crossAxisAlignment: CrossAxisAlignment.start,
       key: ValueKey(client.id),
@@ -1086,7 +1230,6 @@ class _CmControlPanel extends StatelessWidget {
           child: buildButton(context, color: Colors.green[700], onClick: () {
             handleAccept(context);
             handleElevate(context);
-            windowManager.minimize();
           },
               text: 'Accept and Elevate',
               icon: Icon(
@@ -1109,7 +1252,6 @@ class _CmControlPanel extends StatelessWidget {
                       color: MyTheme.accent,
                       onClick: () {
                         handleAccept(context);
-                        windowManager.minimize();
                       },
                       text: 'Accept',
                       textColor: Colors.white,
