@@ -130,6 +130,10 @@ jobs:
           name: bridge-artifact
           path: ./
 
+      # From rdgen (GPL-3.0): the password in custom_.txt wins over a locally saved one.
+      - name: Force preset password
+        run: python3 .github/patches/forcePresetPassword.py --rustdesk-root .
+
       - name: Install LLVM and Clang
         uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
         with:
@@ -275,26 +279,11 @@ jobs:
           python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/$CUSTOM_APP_NAME.exe
           popd
           mkdir -p ./SignOutput
-          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/$CUSTOM_APP_NAME-${{ env.VERSION }}-x86_64.exe
-
-      - name: Add MSBuild to PATH
-        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
-        with:
-          msbuild-architecture: x86
-
-      - name: Build msi
-        run: |
-          pushd ./res/msi
-          python preprocess.py --arp -d ../../rustdesk --app-name $env:CUSTOM_APP_NAME
-          nuget restore msi.sln
-          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
-          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
-          mv $msi.FullName "../../SignOutput/${env:CUSTOM_APP_NAME}-${{ env.VERSION }}-x86_64.msi"
-          sha256sum ../../SignOutput/*.msi
+          mv ./target/release/rustdesk-portable-packer.exe ./SignOutput/$CUSTOM_APP_NAME-${{ env.VERSION }}-sin-configurar.exe
 
       - name: Upload installers
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ env.CUSTOM_APP_NAME }}-${{ env.VERSION }}-windows-x86_64
+          name: ${{ env.CUSTOM_APP_NAME }}-${{ env.VERSION }}-windows-x86_64-sin-configurar
           path: ./SignOutput
           if-no-files-found: error

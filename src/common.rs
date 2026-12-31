@@ -2531,6 +2531,18 @@ pub fn load_custom_client() {
     };
     #[cfg(target_os = "macos")]
     let path = path.join("../Resources");
+    // rdgen ships its settings unsigned under this name; the deployed clients have it.
+    let rdgen_path = path.join("custom_.txt");
+    if option_env!("CUSTOM_APP_NAME").is_some() && rdgen_path.is_file() {
+        match std::fs::read_to_string(&rdgen_path) {
+            Ok(data) => match decode64(data.trim()) {
+                Ok(data) => apply_custom_client(&data),
+                Err(err) => log::error!("Failed to decode custom_.txt: {err}"),
+            },
+            Err(err) => log::error!("Failed to read custom_.txt: {err}"),
+        }
+        return;
+    }
     let path = path.join("custom.txt");
     if path.is_file() {
         let Ok(data) = std::fs::read_to_string(&path) else {
@@ -2631,8 +2643,12 @@ pub fn read_custom_client(config: &str) {
         log::error!("Failed to dec custom client config");
         return;
     };
+    apply_custom_client(&data);
+}
+
+fn apply_custom_client(data: &[u8]) {
     let Ok(mut data) =
-        serde_json::from_slice::<std::collections::HashMap<String, serde_json::Value>>(&data)
+        serde_json::from_slice::<std::collections::HashMap<String, serde_json::Value>>(data)
     else {
         log::error!("Failed to parse custom client config");
         return;
