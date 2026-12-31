@@ -2515,6 +2515,11 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 pub fn load_custom_client() {
+    // The name locates the installation, the service and the config that holds the ID,
+    // so it must match the clients already deployed.
+    if let Some(app_name) = option_env!("CUSTOM_APP_NAME") {
+        *config::APP_NAME.write().unwrap() = app_name.to_owned();
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());
